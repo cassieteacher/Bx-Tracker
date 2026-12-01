@@ -1,0 +1,279 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<title>Bx Tracker</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f3f5f8;color:#243447;font-family:-apple-system,BlinkMacSystemFont,sans-serif}
+main{max-width:650px;margin:auto;padding:18px 14px 100px}
+h1{margin:0;font-size:30px}
+h2{font-size:13px;text-transform:uppercase;letter-spacing:1.5px;color:#64748b;margin:24px 0 10px}
+p{line-height:1.5}
+small{color:#64748b}
+button,select,input{font:inherit;border-radius:12px;padding:12px;border:1px solid #dce2e9}
+button{background:#fff;color:#243447;font-weight:600;cursor:pointer;touch-action:manipulation}
+select{width:100%;background:white;margin-top:12px}
+.panel{background:white;border-radius:16px;padding:14px;margin:8px 0;box-shadow:0 2px 8px #00000008}
+.line{display:flex;align-items:center;gap:10px}
+.name{flex:1;font-weight:600}
+.number{font-size:24px;min-width:35px;text-align:center;font-variant-numeric:tabular-nums}
+.plus{background:#315c86;color:white;border:0;font-size:23px;min-width:48px}
+.minus{font-size:23px;min-width:42px}
+.timer{font-size:32px;text-align:center;font-variant-numeric:tabular-nums;margin:10px}
+.start,.stop{width:100%;border:0;color:white}
+.start{background:#28785d}
+.stop{background:#b84444}
+nav{position:fixed;bottom:0;left:0;right:0;background:white;display:flex;justify-content:center;padding:10px 5px calc(10px + env(safe-area-inset-bottom));border-top:1px solid #ddd}
+nav button{flex:1;max-width:160px;border:0;font-size:14px}
+.hidden{display:none}
+.notice{background:#fff4db;padding:10px;border-radius:10px;font-size:13px;margin-top:10px}
+.active{color:#b84444;font-weight:600}
+input{width:100%;margin:6px 0}
+</style>
+</head>
+<body>
+<main>
+<h1>Bx Tracker</h1>
+<small id="date"></small>
+<div id="warning" class="notice hidden"></div>
+<select id="student" onchange="changeStudent()"></select>
+<div id="collect">
+<div id="active"></div>
+<h2>Frequency</h2>
+<div id="frequency"></div>
+<h2>Duration</h2>
+<div id="duration"></div>
+</div>
+<div id="reports" class="hidden"></div>
+<div id="settings" class="hidden">
+<h2>Manage students</h2>
+<input id="newStudent" placeholder="Anonymous student code">
+<button onclick="addStudent()">Add student</button>
+<h2>Manage behaviors</h2>
+<input id="newBehavior" placeholder="Behavior name">
+<select id="measurement">
+<option value="frequency">Frequency</option>
+<option value="duration">Duration</option>
+<option value="both">Both</option>
+</select>
+<button onclick="addBehavior()">Add behavior</button>
+<div id="behaviorSettings"></div>
+</div>
+</main>
+<nav>
+<button onclick="show('collect')">Collect</button>
+<button onclick="show('reports')">Reports</button>
+<button onclick="show('settings')">Settings</button>
+<button onclick="exportCSV()">Export</button>
+</nav>
+<script>
+const KEY='bx-tracker-v1';
+const $=id=>document.getElementById(id);
+const uid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2);
+const defaults=[
+['Screaming','both'],
+['Crying','duration'],
+['Task refusal','frequency'],
+['Head banging','frequency'],
+['Dropping to floor','frequency'],
+['Property destruction','frequency']
+];
+function makeStudent(name){
+return {id:uid(),name,behaviors:defaults.map(b=>({id:uid(),name:b[0],type:b[1]}))};
+}
+let state;
+try{
+state=JSON.parse(localStorage.getItem(KEY));
+}catch(e){state=null;warn('Saved data could not be read.');}
+if(!state){
+state={students:[makeStudent('Student 01'),makeStudent('Student 02'),makeStudent('Student 03')],records:[],timers:{},selected:null};
+}
+if(!state.students.some(s=>s.id===state.selected))state.selected=state.students[0].id;
+let page='collect';
+function warn(message){
+$('warning').textContent=message;
+$('warning').classList.remove('hidden');
+}
+function save(){
+try{localStorage.setItem(KEY,JSON.stringify(state));}
+catch(e){warn('Data could not be saved. Export your records before closing.');}
+}
+function day(t){
+const d=new Date(t);
+return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
+}
+function today(){return day(Date.now());}
+function current(){return state.students.find(s=>s.id===state.selected);}
+function key(s,b){return s.id+'|'+b.id;}
+function fmt(ms){
+let n=Math.max(0,Math.floor(ms/1000));
+return [Math.floor(n/3600),Math.floor(n/60)%60,n%60].map(v=>String(v).padStart(2,'0')).join(':');
+}
+function el(tag,text,cls){
+const e=document.createElement(tag);
+if(text!==undefined)e.textContent=text;
+if(cls)e.className=cls;
+return e;
+}
+function btn(text,cls,fn){
+const e=el('button',text,cls);
+e.onclick=fn;
+return e;
+}
+function renderStudents(){
+$('student').replaceChildren();
+state.students.forEach(s=>{
+const o=el('option',s.name);
+o.value=s.id;
+$('student').append(o);
+});
+$('student').value=state.selected;
+}
+function changeStudent(){
+state.selected=$('student').value;
+save();render();
+}
+function records(b,type){
+return state.records.filter(r=>r.studentId===current().id&&r.behaviorId===b.id&&r.type===type&&day(r.start)===today());
+}
+function frequency(b,delta){
+const s=current();
+if(delta===1){
+state.records.push({studentId:s.id,student:s.name,behaviorId:b.id,behavior:b.name,type:'frequency',start:Date.now(),end:null});
+}else{
+const r=records(b,'frequency').at(-1);
+if(r)state.records.splice(state.records.indexOf(r),1);
+}
+save();render();
+}
+function toggleTimer(s,b){
+const k=key(s,b);
+if(state.timers[k]){
+const t=state.timers[k];
+state.records.push({...t,type:'duration',end:Date.now()});
+delete state.timers[k];
+}else{
+state.timers[k]={studentId:s.id,student:s.name,behaviorId:b.id,behavior:b.name,start:Date.now()};
+}
+save();render();
+}
+function render(){
+const s=current();
+$('date').textContent=new Date().toLocaleDateString(undefined,{weekday:'long',month:'long',day:'numeric'});
+$('frequency').replaceChildren();
+$('duration').replaceChildren();
+$('active').replaceChildren();
+const active=Object.values(state.timers);
+if(active.length){
+$('active').append(el('h2','All active timers'));
+active.forEach(t=>{
+const p=el('div',undefined,'panel line');
+const name=el('div',t.student+' · '+t.behavior,'name');
+const clock=el('span',fmt(Date.now()-t.start),'active');
+clock.dataset.start=t.start;
+p.append(name,clock,btn('Stop','',()=>{
+const st=state.students.find(x=>x.id===t.studentId);
+const b=st.behaviors.find(x=>x.id===t.behaviorId);
+toggleTimer(st,b);
+}));
+$('active').append(p);
+});
+}
+s.behaviors.filter(b=>!b.hidden).forEach(b=>{
+if(b.type!=='duration'){
+const p=el('div',undefined,'panel line');
+p.append(el('span',b.name,'name'),btn('−','minus',()=>frequency(b,-1)),el('span',records(b,'frequency').length,'number'),btn('+','plus',()=>frequency(b,1)));
+$('frequency').append(p);
+}
+if(b.type!=='frequency'){
+const p=el('div',undefined,'panel');
+const t=state.timers[key(s,b)];
+const total=records(b,'duration').reduce((n,r)=>n+r.end-r.start,0);
+const clock=el('div',t?fmt(Date.now()-t.start):'00:00:00','timer');
+if(t)clock.dataset.start=t.start;
+p.append(el('strong',b.name),clock,btn(t?'■ Stop':'▶ Start',t?'stop':'start',()=>toggleTimer(s,b)),el('p','Today: '+fmt(total)+' completed · '+records(b,'duration').length+' episodes'));
+$('duration').append(p);
+}
+});
+if(page==='reports')renderReports();
+if(page==='settings')renderSettings();
+}
+function show(p){
+page=p;
+['collect','reports','settings'].forEach(id=>$(id).classList.toggle('hidden',id!==p));
+render();
+}
+function renderReports(){
+const root=$('reports');
+root.replaceChildren(el('h2','Today — '+current().name));
+current().behaviors.forEach(b=>{
+const f=records(b,'frequency').length;
+const d=records(b,'duration');
+const total=d.reduce((n,r)=>n+r.end-r.start,0);
+const p=el('div',undefined,'panel');
+p.append(el('strong',b.name));
+if(b.type!=='duration')p.append(el('p','Frequency: '+f));
+if(b.type!=='frequency')p.append(el('p','Episodes: '+d.length+' | Total: '+fmt(total)+' | Average: '+fmt(d.length?total/d.length:0)));
+root.append(p);
+});
+root.append(el('small','Completed records across all dates and students: '+state.records.length));
+}
+function addStudent(){
+const name=$('newStudent').value.trim();
+if(!name)return;
+const s=makeStudent(name);
+state.students.push(s);
+state.selected=s.id;
+$('newStudent').value='';
+save();renderStudents();render();
+}
+function addBehavior(){
+const name=$('newBehavior').value.trim();
+if(!name)return;
+current().behaviors.push({id:uid(),name,type:$('measurement').value});
+$('newBehavior').value='';
+save();render();
+}
+function renderSettings(){
+const root=$('behaviorSettings');
+root.replaceChildren();
+current().behaviors.forEach(b=>{
+const p=el('div',undefined,'panel line');
+p.append(el('span',b.name+' · '+b.type,'name'),btn(b.hidden?'Show':'Hide','',()=>{
+b.hidden=!b.hidden;
+save();render();
+}));
+root.append(p);
+});
+}
+function exportCSV(){
+const rows=[['Date','Student','Behavior','Measurement','Frequency','Start Time','End Time','Duration Seconds']];
+state.records.forEach(r=>rows.push([
+day(r.start),r.student,r.behavior,r.type,
+r.type==='frequency'?1:'',
+new Date(r.start).toISOString(),
+r.end?new Date(r.end).toISOString():'',
+r.end?((r.end-r.start)/1000).toFixed(1):''
+]));
+const csv=rows.map(row=>row.map(v=>{
+let t=String(v);
+if(/^[=+\-@\t\r]/.test(t))t="'"+t;
+return '"'+t.replace(/"/g,'""')+'"';
+}).join(',')).join('\r\n');
+const url=URL.createObjectURL(new Blob([csv],{type:'text/csv;charset=utf-8'}));
+const a=document.createElement('a');
+a.href=url;a.download='Bx-Tracker-'+today()+'.csv';
+document.body.append(a);a.click();a.remove();
+setTimeout(()=>URL.revokeObjectURL(url),30000);
+}
+setInterval(()=>{
+document.querySelectorAll('[data-start]').forEach(e=>e.textContent=fmt(Date.now()-Number(e.dataset.start)));
+},250);
+document.addEventListener('visibilitychange',()=>{if(!document.hidden)render();});
+save();renderStudents();render();
+</script>
+</body>
+</html>
